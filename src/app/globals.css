@@ -481,6 +481,32 @@ table.data th {
   white-space: pre-wrap;
 }
 
+
+.confirm-field {
+  display: block;
+  margin-top: 0.9rem;
+  text-align: left;
+}
+
+.confirm-field > span {
+  display: block;
+  margin-bottom: 0.35rem;
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.confirm-field .field {
+  width: 100%;
+  text-align: left;
+}
+
+.confirm-error {
+  margin: 0.55rem 0 0;
+  font-size: 0.86rem;
+  color: var(--danger);
+  text-align: left;
+}
 .confirm-actions {
   display: flex;
   justify-content: flex-end;

@@ -47,7 +47,13 @@ type ConfirmDialogState = {
   description: string;
   confirmLabel?: string;
   tone?: "danger" | "default";
-  onConfirm: () => void | Promise<void>;
+  input?: {
+    label: string;
+    defaultValue: string;
+    min?: number;
+    max?: number;
+  };
+  onConfirm: (inputValue?: string) => void | Promise<void>;
 };
 
 type SettingsData = {
@@ -128,6 +134,8 @@ export default function AdminPage() {
   const [batchBusyId, setBatchBusyId] = useState<string | null>(null);
   const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
+  const [confirmInputValue, setConfirmInputValue] = useState("");
+  const [confirmError, setConfirmError] = useState("");
   const [copyTip, setCopyTip] = useState("");
   const [showSelectedPreview, setShowSelectedPreview] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -185,7 +193,11 @@ export default function AdminPage() {
     function onKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape") {
         if (confirmBusy) return;
-        if (confirmDialog) setConfirmDialog(null);
+        if (confirmDialog) {
+          setConfirmDialog(null);
+          setConfirmError("");
+          setConfirmInputValue("");
+        }
         else if (settingsOpen) setSettingsOpen(false);
         else setDetailOpen(false);
       }
@@ -274,13 +286,33 @@ export default function AdminPage() {
     await Promise.all([openBatch(activeBatchId, { openModal: false }), loadBatches(query)]);
   }
 
+  function openConfirmDialog(dialog: ConfirmDialogState) {
+    setConfirmError("");
+    setConfirmInputValue(dialog.input?.defaultValue ?? "");
+    setConfirmDialog(dialog);
+  }
+
   async function runConfirmAction() {
     if (!confirmDialog || confirmBusy) return;
+
+    if (confirmDialog.input) {
+      const raw = String(confirmInputValue).trim();
+      const n = Math.floor(Number(raw));
+      const min = confirmDialog.input.min ?? 1;
+      const max = confirmDialog.input.max ?? 9999;
+      if (!Number.isFinite(n) || n < min || n > max) {
+        setConfirmError(`请输入 ${min}–${max} 的整数`);
+        return;
+      }
+    }
+
     setConfirmBusy(true);
+    setConfirmError("");
     setError("");
     try {
-      await confirmDialog.onConfirm();
+      await confirmDialog.onConfirm(confirmInputValue);
       setConfirmDialog(null);
+      setConfirmInputValue("");
     } catch {
       // keep dialog open on failure so user can retry/cancel
     } finally {
@@ -290,7 +322,7 @@ export default function AdminPage() {
 
   function requestDeleteBatch(batch: { id: string; name: string; fileCount?: number }) {
     const fileCount = typeof batch.fileCount === "number" ? batch.fileCount : activeItems.length;
-    setConfirmDialog({
+    openConfirmDialog({
       title: "删除分发任务",
       description: `确认删除任务「${batch.name}」？将一并删除关联的 ${fileCount} 个文件、兑换码，以及 R2 中的对象。此操作不可恢复。`,
       confirmLabel: "确认删除",
@@ -422,7 +454,7 @@ export default function AdminPage() {
 
   function requestRowAction(
     item: BatchDetailItem,
-    action: "copy" | "reset" | "revoke" | "delete",
+    action: "copy" | "reset" | "revoke" | "delete" | "set_max_uses" | "reset_uses",
   ) {
     if (action === "copy") {
       void handleRowAction(item, action);
@@ -430,7 +462,7 @@ export default function AdminPage() {
     }
 
     if (action === "delete") {
-      setConfirmDialog({
+      openConfirmDialog({
         title: "删除文件",
         description: `确认删除文件「${item.originalName}」？将同步删除兑换码及 R2 对象，此操作不可恢复。`,
         confirmLabel: "确认删除",
@@ -441,7 +473,7 @@ export default function AdminPage() {
     }
 
     if (action === "revoke") {
-      setConfirmDialog({
+      openConfirmDialog({
         title: "作废兑换码",
         description: `确认作废「${item.originalName}」的兑换码？作废后用户将无法再兑换下载。`,
         confirmLabel: "确认作废",
@@ -452,12 +484,47 @@ export default function AdminPage() {
     }
 
     if (action === "reset") {
-      setConfirmDialog({
+      openConfirmDialog({
         title: "重置兑换码",
-        description: `确认重置「${item.originalName}」的兑换码？旧码将立即失效。`,
+        description: `确认重新生成「${item.originalName}」的兑换码？旧码将立即失效，使用次数会清零，可用次数上限保持不变。`,
         confirmLabel: "确认重置",
         tone: "default",
         onConfirm: () => handleRowAction(item, "reset"),
+      });
+      return;
+    }
+
+    if (action === "reset_uses") {
+      openConfirmDialog({
+        title: "清零使用次数",
+        description: `确认将「${item.originalName}」的已用次数清零？兑换码本身不变。\n当前：已用 ${item.code?.usedCount ?? 0} / 上限 ${item.code?.maxUses ?? 1}`,
+        confirmLabel: "确认清零",
+        tone: "default",
+        onConfirm: () => handleRowAction(item, "reset_uses"),
+      });
+      return;
+    }
+
+    if (action === "set_max_uses") {
+      if (!item.code) {
+        setError("该文件暂无兑换码");
+        return;
+      }
+      openConfirmDialog({
+        title: "设置可用次数",
+        description: `为「${item.originalName}」设置兑换码可用次数上限（1–9999）。\n当前：已用 ${item.code.usedCount} / 上限 ${item.code.maxUses}`,
+        confirmLabel: "确认设置",
+        tone: "default",
+        input: {
+          label: "可用次数",
+          defaultValue: String(item.code.maxUses),
+          min: 1,
+          max: 9999,
+        },
+        onConfirm: (value) => {
+          const n = Math.floor(Number(String(value ?? "").trim()));
+          return handleRowAction(item, "set_max_uses", { maxUses: n });
+        },
       });
     }
   }
@@ -465,6 +532,7 @@ export default function AdminPage() {
   async function handleRowAction(
     item: BatchDetailItem,
     action: "copy" | "reset" | "revoke" | "delete" | "set_max_uses" | "reset_uses",
+    options?: { maxUses?: number },
   ) {
     if (action === "copy") {
       if (!item.code?.code) {
@@ -476,47 +544,18 @@ export default function AdminPage() {
       return;
     }
 
-    if (action === "delete") {
-      const ok = window.confirm(`确认删除文件「${item.originalName}」？此操作不可恢复。`);
-      if (!ok) return;
-    }
-
-    if (action === "revoke") {
-      const ok = window.confirm(`确认作废「${item.originalName}」的兑换码？`);
-      if (!ok) return;
-    }
-
-    if (action === "reset") {
-      const ok = window.confirm(
-        `确认重新生成「${item.originalName}」的兑换码？旧码将失效，使用次数会清零，可用次数上限保持不变。`,
-      );
-      if (!ok) return;
-    }
-
-    if (action === "reset_uses") {
-      const ok = window.confirm(
-        `确认将「${item.originalName}」的已用次数清零？兑换码本身不变。当前 ${item.code?.usedCount ?? 0}/${item.code?.maxUses ?? 1}。`,
-      );
-      if (!ok) return;
-    }
-
     let nextMaxUses: number | undefined;
     if (action === "set_max_uses") {
       if (!item.code) {
         setError("该文件暂无兑换码");
-        return;
+        throw new Error("该文件暂无兑换码");
       }
-      const input = window.prompt(
-        `设置「${item.originalName}」兑换码可用次数（1–9999）\n当前：已用 ${item.code.usedCount} / 上限 ${item.code.maxUses}`,
-        String(item.code.maxUses),
-      );
-      if (input === null) return;
-      const n = Math.floor(Number(String(input).trim()));
-      if (!Number.isFinite(n) || n < 1 || n > 9999) {
+      const n = options?.maxUses;
+      if (n === undefined || !Number.isFinite(n) || n < 1 || n > 9999) {
         setError("可用次数须为 1–9999 的整数");
-        return;
+        throw new Error("可用次数须为 1–9999 的整数");
       }
-      nextMaxUses = n;
+      nextMaxUses = Math.floor(n);
     }
 
     setRowBusyId(item.id);
@@ -594,7 +633,6 @@ export default function AdminPage() {
       setRowBusyId(null);
     }
   }
-
   function applySettingsData(data: SettingsData) {
     setSettingsMeta(data);
     setAdminUsername(data.admin.username || "admin");
@@ -1390,7 +1428,7 @@ export default function AdminPage() {
                             <button
                               className="btn btn-secondary btn-sm"
                               disabled={busyRow || !item.code}
-                              onClick={() => void handleRowAction(item, "set_max_uses")}
+                              onClick={() => void requestRowAction(item, "set_max_uses")}
                               title="修改可用次数上限"
                             >
                               设次数
@@ -1398,7 +1436,7 @@ export default function AdminPage() {
                             <button
                               className="btn btn-secondary btn-sm"
                               disabled={busyRow || !item.code || (item.code.usedCount ?? 0) === 0}
-                              onClick={() => void handleRowAction(item, "reset_uses")}
+                              onClick={() => void requestRowAction(item, "reset_uses")}
                               title="清零已用次数，码不变"
                             >
                               清次数
@@ -1406,7 +1444,7 @@ export default function AdminPage() {
                             <button
                               className="btn btn-secondary btn-sm"
                               disabled={busyRow}
-                              onClick={() => void handleRowAction(item, "reset")}
+                              onClick={() => void requestRowAction(item, "reset")}
                               title="重新生成兑换码"
                             >
                               重置码
@@ -1455,7 +1493,10 @@ export default function AdminPage() {
         <div
           className="modal-overlay confirm-overlay"
           onClick={() => {
-            if (!confirmBusy) setConfirmDialog(null);
+            if (confirmBusy) return;
+            setConfirmDialog(null);
+            setConfirmError("");
+            setConfirmInputValue("");
           }}
         >
           <div
@@ -1474,11 +1515,41 @@ export default function AdminPage() {
               {confirmDialog.title}
             </h2>
             <p className="confirm-desc">{confirmDialog.description}</p>
+            {confirmDialog.input ? (
+              <label className="confirm-field">
+                <span>{confirmDialog.input.label}</span>
+                <input
+                  className="field"
+                  type="number"
+                  min={confirmDialog.input.min ?? 1}
+                  max={confirmDialog.input.max ?? 9999}
+                  step={1}
+                  value={confirmInputValue}
+                  disabled={confirmBusy}
+                  autoFocus
+                  onChange={(e) => {
+                    setConfirmInputValue(e.target.value);
+                    setConfirmError("");
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      void runConfirmAction();
+                    }
+                  }}
+                />
+              </label>
+            ) : null}
+            {confirmError ? <p className="confirm-error">{confirmError}</p> : null}
             <div className="confirm-actions">
               <button
                 className="btn btn-secondary"
                 disabled={confirmBusy}
-                onClick={() => setConfirmDialog(null)}
+                onClick={() => {
+                  setConfirmDialog(null);
+                  setConfirmError("");
+                  setConfirmInputValue("");
+                }}
               >
                 取消
               </button>
